@@ -1,17 +1,19 @@
 ﻿
 import os
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from rate_limiter import limiter
 from database import get_db
-from models import User
+from models import User, RevokedToken
 from schemas import UserRegister, UserLogin, AuthUserResponse
 from security import (
     hash_password,
     verify_password,
     create_access_token,
+    decode_access_token,
     ACCESS_TOKEN_EXPIRE_MINUTES,
 )
 from dependencies import get_current_user
@@ -115,7 +117,53 @@ def get_me(
 
 
 @router.post("/logout")
-def logout(response: Response):
+def logout(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    # Read the current JWT from the session cookie.
+    token = request.cookies.get(COOKIE_NAME)
+
+    if token:
+        payload = decode_access_token(token)
+
+        if payload is not None:
+            token_id = payload.get("jti")
+            expires_at = payload.get("exp")
+
+            if (
+                isinstance(token_id, str)
+                and token_id
+                and isinstance(expires_at, (int, float))
+            ):
+                # Remove expired revocation records.
+                now = datetime.now(timezone.utc)
+
+                db.query(RevokedToken).filter(
+                    RevokedToken.expires_at < now
+                ).delete(synchronize_session=False)
+
+                # Avoid inserting the same revoked token twice.
+                existing_token = (
+                    db.query(RevokedToken)
+                    .filter(RevokedToken.jti == token_id)
+                    .first()
+                )
+
+                if existing_token is None:
+                    revoked_token = RevokedToken(
+                        jti=token_id,
+                        expires_at=datetime.fromtimestamp(
+                            expires_at,
+                            tz=timezone.utc,
+                        ),
+                    )
+
+                    db.add(revoked_token)
+                    db.commit()
+
+    # Clear the browser's session cookie.
     response.delete_cookie(
         key=COOKIE_NAME,
         path="/",
