@@ -122,6 +122,13 @@ def logout(
     response: Response,
     db: Session = Depends(get_db),
 ):
+    # Remove expired revocation records on every logout.
+    now = datetime.now(timezone.utc)
+
+    db.query(RevokedToken).filter(
+        RevokedToken.expires_at < now
+    ).delete(synchronize_session=False)
+
     # Read the current JWT from the session cookie.
     token = request.cookies.get(COOKIE_NAME)
 
@@ -137,13 +144,6 @@ def logout(
                 and token_id
                 and isinstance(expires_at, (int, float))
             ):
-                # Remove expired revocation records.
-                now = datetime.now(timezone.utc)
-
-                db.query(RevokedToken).filter(
-                    RevokedToken.expires_at < now
-                ).delete(synchronize_session=False)
-
                 # Avoid inserting the same revoked token twice.
                 existing_token = (
                     db.query(RevokedToken)
@@ -161,7 +161,9 @@ def logout(
                     )
 
                     db.add(revoked_token)
-                    db.commit()
+
+    # Commit cleanup and any new revocation together.
+    db.commit()
 
     # Clear the browser's session cookie.
     response.delete_cookie(
