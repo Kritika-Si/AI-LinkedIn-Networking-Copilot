@@ -1,4 +1,10 @@
 
+from datetime import datetime, timedelta, timezone
+
+from database import get_db
+from models import RevokedToken
+
+
 def test_register_user(unauthenticated_client):
     response = unauthenticated_client.post(
         "/api/auth/register",
@@ -106,6 +112,94 @@ def test_logout(client):
 
     me_response = client.get("/api/auth/me")
     assert me_response.status_code == 401
+
+
+def test_revoked_token_cannot_be_reused(unauthenticated_client):
+    # Register a user and obtain an authenticated JWT.
+    register_response = unauthenticated_client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Revocation Test User",
+            "email": "revocation@example.com",
+            "password": "RevocationPassword123!",
+        },
+    )
+
+    assert register_response.status_code == 201
+
+    # Preserve a copy of the original token.
+    original_token = unauthenticated_client.cookies.get("session_token")
+
+    assert original_token is not None
+
+    # Confirm that the token works before logout.
+    before_logout = unauthenticated_client.get("/api/auth/me")
+    assert before_logout.status_code == 200
+
+    # Log out and revoke the original token.
+    logout_response = unauthenticated_client.post("/api/auth/logout")
+
+    assert logout_response.status_code == 200
+
+    # Simulate someone reusing a stolen copy of the original token.
+    unauthenticated_client.cookies.set(
+        "session_token",
+        original_token,
+    )
+
+    after_logout = unauthenticated_client.get("/api/auth/me")
+
+    assert after_logout.status_code == 401
+
+
+def test_logout_removes_expired_revocation_records(unauthenticated_client):
+    from main import app
+
+    # Get a database session using the test database override.
+    db_generator = app.dependency_overrides[get_db]()
+    db = next(db_generator)
+
+    try:
+        expired_record = RevokedToken(
+            jti="expired-test-token",
+            expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+
+        db.add(expired_record)
+        db.commit()
+
+        # Confirm the expired record exists.
+        existing_record = (
+            db.query(RevokedToken)
+            .filter(RevokedToken.jti == "expired-test-token")
+            .first()
+        )
+
+        assert existing_record is not None
+
+    finally:
+        db_generator.close()
+
+    # Logout should clean expired records even without a session cookie.
+    response = unauthenticated_client.post("/api/auth/logout")
+
+    assert response.status_code == 200
+
+    # Check the database again.
+    db_generator = app.dependency_overrides[get_db]()
+    db = next(db_generator)
+
+    try:
+        remaining_record = (
+            db.query(RevokedToken)
+            .filter(RevokedToken.jti == "expired-test-token")
+            .first()
+        )
+
+        assert remaining_record is None
+
+    finally:
+        db_generator.close()
 
 
 def test_unauthenticated_access_is_rejected(unauthenticated_client):
@@ -254,7 +348,6 @@ def test_allows_request_without_origin_header(unauthenticated_client):
 
 
 def test_registration_rate_limit(unauthenticated_client):
-    # The first five registration requests should succeed.
     for number in range(1, 6):
         response = unauthenticated_client.post(
             "/api/auth/register",
@@ -267,7 +360,6 @@ def test_registration_rate_limit(unauthenticated_client):
 
         assert response.status_code == 201, response.text
 
-    # The sixth registration request should be blocked.
     response = unauthenticated_client.post(
         "/api/auth/register",
         json={
@@ -282,7 +374,6 @@ def test_registration_rate_limit(unauthenticated_client):
 
 
 def test_login_rate_limit(unauthenticated_client):
-    # Create a user before testing login limits.
     register_response = unauthenticated_client.post(
         "/api/auth/register",
         json={
@@ -296,7 +387,6 @@ def test_login_rate_limit(unauthenticated_client):
 
     unauthenticated_client.post("/api/auth/logout")
 
-    # The first five login requests should succeed.
     for _ in range(5):
         response = unauthenticated_client.post(
             "/api/auth/login",
@@ -308,7 +398,6 @@ def test_login_rate_limit(unauthenticated_client):
 
         assert response.status_code == 200, response.text
 
-    # The sixth login request should be blocked.
     response = unauthenticated_client.post(
         "/api/auth/login",
         json={
