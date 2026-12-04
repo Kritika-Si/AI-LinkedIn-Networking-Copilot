@@ -41,7 +41,13 @@ def unauthenticated_client(tmp_path):
         bind=test_engine,
     )
 
+    # Preserve the original database configuration.
+    original_engine = database.engine
+    original_session_local = database.SessionLocal
+
+    # Use the isolated test database.
     database.engine = test_engine
+    database.SessionLocal = TestSessionLocal
 
     database.Base.metadata.create_all(bind=test_engine)
 
@@ -59,8 +65,14 @@ def unauthenticated_client(tmp_path):
     try:
         with TestClient(app) as test_client:
             yield test_client
+
     finally:
         app.dependency_overrides.clear()
+
+        # Restore the original database configuration.
+        database.engine = original_engine
+        database.SessionLocal = original_session_local
+
         test_engine.dispose()
 
 
