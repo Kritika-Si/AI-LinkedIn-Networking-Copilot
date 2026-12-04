@@ -15,7 +15,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from rate_limiter import limiter
-from database import SessionLocal
+import database
 from models import RevokedToken
 
 
@@ -28,8 +28,8 @@ CLEANUP_INTERVAL_SECONDS = 24 * 60 * 60
 
 
 def cleanup_expired_revoked_tokens():
-    """Delete expired JWT revocation records from the database."""
-    db = SessionLocal()
+    """Delete expired JWT revocation records."""
+    db = database.SessionLocal()
 
     try:
         now = datetime.now(timezone.utc)
@@ -41,7 +41,6 @@ def cleanup_expired_revoked_tokens():
         )
 
         db.commit()
-
         return deleted_count
 
     except Exception:
@@ -73,18 +72,20 @@ async def scheduled_token_cleanup():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Manage the scheduled cleanup task."""
     cleanup_task = asyncio.create_task(
         scheduled_token_cleanup()
     )
 
-    yield
-
-    cleanup_task.cancel()
-
     try:
-        await cleanup_task
-    except asyncio.CancelledError:
-        pass
+        yield
+    finally:
+        cleanup_task.cancel()
+
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
