@@ -1,4 +1,8 @@
 
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -11,18 +15,85 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from rate_limiter import limiter
+from database import SessionLocal
+from models import RevokedToken
+
 
 ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
 ]
 
+CLEANUP_INTERVAL_SECONDS = 24 * 60 * 60
+
+
+def cleanup_expired_revoked_tokens():
+    """Delete expired JWT revocation records from the database."""
+    db = SessionLocal()
+
+    try:
+        now = datetime.now(timezone.utc)
+
+        deleted_count = (
+            db.query(RevokedToken)
+            .filter(RevokedToken.expires_at < now)
+            .delete(synchronize_session=False)
+        )
+
+        db.commit()
+
+        return deleted_count
+
+    except Exception:
+        db.rollback()
+        raise
+
+    finally:
+        db.close()
+
+
+async def scheduled_token_cleanup():
+    """Run expired-token cleanup every 24 hours."""
+    while True:
+        try:
+            deleted_count = await asyncio.to_thread(
+                cleanup_expired_revoked_tokens
+            )
+
+            print(
+                f"[Token Cleanup] Removed {deleted_count} expired "
+                "revocation records."
+            )
+
+        except Exception as error:
+            print(f"[Token Cleanup] Cleanup failed: {error}")
+
+        await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    cleanup_task = asyncio.create_task(
+        scheduled_token_cleanup()
+    )
+
+    yield
+
+    cleanup_task.cancel()
+
+    try:
+        await cleanup_task
+    except asyncio.CancelledError:
+        pass
+
 
 app = FastAPI(
     title="AI LinkedIn Networking Copilot",
     description="An AI-powered assistant for professional networking.",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
+
 # Configure API rate limiting.
 app.state.limiter = limiter
 app.add_exception_handler(
@@ -30,13 +101,13 @@ app.add_exception_handler(
     _rate_limit_exceeded_handler,
 )
 
+
 # Validate browser origins for state-changing requests.
 @app.middleware("http")
 async def validate_request_origin(request: Request, call_next):
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         origin = request.headers.get("origin")
 
-        # Reject requests from untrusted browser origins.
         if origin and origin not in ALLOWED_ORIGINS:
             return JSONResponse(
                 status_code=403,
@@ -58,11 +129,11 @@ app.add_middleware(
         "POST",
         "PUT",
         "PATCH",
-        "DELETE"
+        "DELETE",
     ],
     allow_headers=[
         "Content-Type",
-        "Authorization"
+        "Authorization",
     ],
 )
 
@@ -77,7 +148,7 @@ app.include_router(recommendations_router)
 def home():
     return {
         "message": "Welcome to AI LinkedIn Networking Copilot!",
-        "status": "Backend is running successfully"
+        "status": "Backend is running successfully",
     }
 
 
@@ -85,5 +156,5 @@ def home():
 def health_check():
     return {
         "status": "healthy",
-        "application": "AI LinkedIn Networking Copilot"
+        "application": "AI LinkedIn Networking Copilot",
     }
