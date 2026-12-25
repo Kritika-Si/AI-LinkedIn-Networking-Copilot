@@ -1,11 +1,34 @@
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+
+# Load backend environment variables before reading configuration.
+BACKEND_DIR = Path(__file__).resolve().parent
+load_dotenv(BACKEND_DIR / ".env")
+
+# Read allowed frontend origins from the environment.
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip()
+]
+
+if not ALLOWED_ORIGINS:
+    raise RuntimeError(
+        "ALLOWED_ORIGINS is missing or empty. "
+        "Configure it in backend/.env."
+    )
 
 from routers.auth import router as auth_router
 from routers.profiles import router as profiles_router
@@ -18,11 +41,6 @@ from rate_limiter import limiter
 import database
 from models import RevokedToken
 
-
-ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
 
 CLEANUP_INTERVAL_SECONDS = 24 * 60 * 60
 
