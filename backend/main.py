@@ -1,5 +1,6 @@
 
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -9,6 +10,14 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+
+# Configure application logging.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+
+logger = logging.getLogger(__name__)
 
 # Load backend environment variables before reading configuration.
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -77,13 +86,13 @@ async def scheduled_token_cleanup():
                 cleanup_expired_revoked_tokens
             )
 
-            print(
-                f"[Token Cleanup] Removed {deleted_count} expired "
-                "revocation records."
+            logger.info(
+                "[Token Cleanup] Removed %s expired revocation records.",
+                deleted_count,
             )
 
-        except Exception as error:
-            print(f"[Token Cleanup] Cleanup failed: {error}")
+        except Exception:
+            logger.exception("[Token Cleanup] Cleanup failed.")
 
         await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
 
@@ -119,6 +128,27 @@ app.add_exception_handler(
     RateLimitExceeded,
     _rate_limit_exceeded_handler,
 )
+
+
+# Handle unexpected application errors safely.
+@app.exception_handler(Exception)
+async def unexpected_exception_handler(
+    request: Request,
+    exc: Exception,
+):
+    logger.exception(
+        "Unexpected error while processing %s %s",
+        request.method,
+        request.url.path,
+        exc_info=exc,
+    )
+
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "An unexpected server error occurred. Please try again later."
+        },
+    )
 
 
 # Validate browser origins for state-changing requests.
