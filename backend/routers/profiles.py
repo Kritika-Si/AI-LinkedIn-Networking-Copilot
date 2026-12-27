@@ -1,6 +1,7 @@
 ﻿
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
 
 from database import get_db
 from models import User, UserProfile
@@ -12,6 +13,15 @@ router = APIRouter(
     prefix="/api/profiles",
     tags=["Profiles"]
 )
+
+
+# Commit database changes safely
+def commit_with_rollback(db: Session):
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
 
 
 # Create a profile for the logged-in user
@@ -27,7 +37,7 @@ def create_profile(
     )
 
     db.add(new_profile)
-    db.commit()
+    commit_with_rollback(db)
     db.refresh(new_profile)
 
     return new_profile
@@ -97,7 +107,7 @@ def update_profile(
     for key, value in updated_data.model_dump().items():
         setattr(profile, key, value)
 
-    db.commit()
+    commit_with_rollback(db)
     db.refresh(profile)
 
     return profile
@@ -126,7 +136,7 @@ def delete_profile(
         )
 
     db.delete(profile)
-    db.commit()
+    commit_with_rollback(db)
 
     return {
         "message": "Profile deleted successfully"
