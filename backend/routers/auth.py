@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
 
 from rate_limiter import limiter
 from database import get_db
@@ -25,6 +26,15 @@ COOKIE_NAME = "session_token"
 
 # Use secure cookies in production when HTTPS is enabled.
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+
+
+# Commit database changes safely
+def commit_with_rollback(db: Session):
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
 
 
 def set_session_cookie(response: Response, token: str):
@@ -71,7 +81,7 @@ def register(
     )
 
     db.add(new_user)
-    db.commit()
+    commit_with_rollback(db)
     db.refresh(new_user)
 
     token = create_access_token(new_user.id)
@@ -163,7 +173,7 @@ def logout(
                     db.add(revoked_token)
 
     # Commit cleanup and any new revocation together.
-    db.commit()
+    commit_with_rollback(db)
 
     # Clear the browser's session cookie.
     response.delete_cookie(
