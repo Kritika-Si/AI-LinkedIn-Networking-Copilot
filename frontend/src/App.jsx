@@ -1,5 +1,4 @@
-﻿
-import { useState, useEffect } from 'react'
+﻿import { useState, useEffect } from 'react'
 import './App.css'
 import Auth from './Auth'
 
@@ -14,6 +13,16 @@ const defaultPerson = {
   color: 'purple',
   matched_skills: [],
   reason: '',
+}
+
+function createActivity(type, title, description) {
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    type,
+    title,
+    description,
+    timestamp: new Date().toISOString(),
+  }
 }
 
 function App() {
@@ -48,9 +57,19 @@ function App() {
   const [messageType, setMessageType] = useState('Recruiter Outreach')
   const [connectionReason, setConnectionReason] = useState('')
 
-  // Activity history
-  const [activities, setActivities] = useState([])
-  const [isActivityLoaded, setIsActivityLoaded] = useState(false)
+  // Activity history, kept separate for each signed-in user
+  const [activityState, setActivityState] = useState({
+    userId: null,
+    activities: [],
+    loaded: false,
+  })
+
+  const activities =
+    user && activityState.userId === user.id
+      ? activityState.activities
+      : []
+
+ 
 
   const messagesGenerated = activities.filter(
     (activity) => activity.type === 'message_generated'
@@ -66,57 +85,61 @@ function App() {
     (profileCompleteness / 3) * 100
   )
 
-  // Load activity history separately for each signed-in user
+  // Save loaded activity history for the matching signed-in user only
   useEffect(() => {
-    if (!user) {
-      setActivities([])
-      setIsActivityLoaded(false)
-      return
-    }
-
-    setIsActivityLoaded(false)
-
-    try {
-      const storageKey = `netwiseActivities_${user.id}`
-      const savedActivities = localStorage.getItem(storageKey)
-
-      setActivities(savedActivities ? JSON.parse(savedActivities) : [])
-    } catch (error) {
-      console.error('Could not load activity history:', error)
-      setActivities([])
-    } finally {
-      setIsActivityLoaded(true)
-    }
-  }, [user])
-
-  // Save activity history for the signed-in user only
-  useEffect(() => {
-    if (!user || !isActivityLoaded) return
+    if (!activityState.userId || !activityState.loaded) return
 
     try {
       localStorage.setItem(
-        `netwiseActivities_${user.id}`,
-        JSON.stringify(activities)
+        `netwiseActivities_${activityState.userId}`,
+        JSON.stringify(activityState.activities)
       )
     } catch (error) {
       console.error('Could not save activity history:', error)
     }
-  }, [activities, user, isActivityLoaded])
+  }, [activityState])
+
+  // Load activity history when a user successfully authenticates.
+  // This runs after the authentication response, not during rendering.
+  const handleAuthenticated = (authenticatedUser) => {
+    let savedActivities = []
+
+    try {
+      const storageKey = `netwiseActivities_${authenticatedUser.id}`
+      const savedData = localStorage.getItem(storageKey)
+      const parsedActivities = savedData ? JSON.parse(savedData) : []
+
+      savedActivities = Array.isArray(parsedActivities)
+        ? parsedActivities
+        : []
+    } catch (error) {
+      console.error('Could not load activity history:', error)
+    }
+
+    setActivityState({
+      userId: authenticatedUser.id,
+      activities: savedActivities,
+      loaded: true,
+    })
+    setUser(authenticatedUser)
+  }
 
   // Record networking activity
   const recordActivity = (type, title, description) => {
-    const newActivity = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      type,
-      title,
-      description,
-      timestamp: new Date().toISOString(),
-    }
+    if (!user) return
 
-    setActivities((previousActivities) => [
-      newActivity,
-      ...previousActivities,
-    ])
+    const newActivity = createActivity(type, title, description)
+
+    setActivityState((previousState) => ({
+      userId: user.id,
+      loaded: true,
+      activities: [
+        newActivity,
+        ...(previousState.userId === user.id
+          ? previousState.activities
+          : []),
+      ],
+    }))
   }
 
   // Format activity timestamp
@@ -185,7 +208,7 @@ function App() {
         }
 
         const currentUser = await response.json()
-        setUser(currentUser)
+        handleAuthenticated(currentUser)
       } catch (error) {
         console.error('Authentication check error:', error)
         setUser(null)
@@ -339,7 +362,7 @@ function App() {
       setPreferredRoles('')
       setProfileId(null)
       setConnections([])
-      setActivities([])
+      setActivityState({ userId: null, activities: [], loaded: false })
       setMessage('')
       setRecommendationError('')
       setProfileStatus('')
@@ -476,7 +499,7 @@ function App() {
 
   // Show login/register page when the user is not logged in
   if (!user) {
-    return <Auth onAuthenticated={setUser} />
+    return <Auth onAuthenticated={handleAuthenticated} />
   }
 
   // Create initials from the signed-in user's name
