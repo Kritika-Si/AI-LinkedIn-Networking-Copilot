@@ -13,3 +13,4 @@ PyJWT
 
 slowapi==0.1.10
 psycopg[binary]
+email-validator
